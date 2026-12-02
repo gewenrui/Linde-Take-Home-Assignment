@@ -1,0 +1,84 @@
+# =====================================================================
+# SmartValve 遥测服务配置
+# 所有外部依赖都可以用环境变量覆盖，方便本地运行 / 容器部署
+# =====================================================================
+spring:
+  application:
+    # 应用名：会出现在日志、Actuator、监控标签里
+    name: smartvalve-telemetry
+
+  kafka:
+    # Kafka 地址：本地默认 localhost:9092，docker-compose 里也是这个端口
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+    consumer:
+      # 消费组：同一组内的实例会分摊分区；同一设备的消息固定落在同一分区
+      group-id: smartvalve-telemetry-consumer
+      # 新消费组从最早位置开始读，避免本地演示时“先发消息、后启动服务”导致漏消费
+      auto-offset-reset: earliest
+      # 用 String 反序列化：消息体由适配器自己用 Jackson 解析，
+      # 这样坏 JSON 可以被显式捕获并丢弃，而不是抛反序列化异常卡住消费
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # 关闭自动提交，由 Spring Kafka 在处理完成后提交位点（保证“处理成功才提交”）
+      enable-auto-commit: false
+      # 单次拉取上限，避免一次拉太多导致处理时间过长触发 rebalance
+      max-poll-records: 50
+
+    producer:
+      # 告警事件同样是 String -> JSON，序列化在适配器里完成
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # 等所有 ISR 副本确认，牺牲一点延迟换取不丢告警
+      acks: all
+
+    listener:
+      # 逐条提交位点：与 DefaultErrorHandler 的逐条重试/死信语义保持一致
+      ack-mode: record
+      # 消费线程数 = 主题分区数（valve.telemetry 建了 3 个分区）
+      concurrency: 3
+
+  data:
+    mongodb:
+      # MongoDB 连接串：默认本地库 smartvalve
+      uri: ${MONGODB_URI:mongodb://localhost:27017/smartvalve}
+      # 启动时自动创建 @Indexed/@CompoundIndex 声明的索引（幂等的关键：
+      # telemetry_readings 上 (deviceId, sequenceNumber) 的唯一索引）
+      auto-index-creation: true
+
+  jackson:
+    serialization:
+      # 时间统一输出 ISO-8601（如 2026-09-04T10:15:30Z），而不是时间戳数字
+      write-dates-as-timestamps: false
+    deserialization:
+      # schema 演进：上游新增未知字段时不影响解析（前向兼容）
+      fail-on-unknown-properties: false
+
+# ---------------------------------------------------------------------
+# 业务主题名，代码里通过 @Value("${app.topics.xxx}") 读取
+# ---------------------------------------------------------------------
+app:
+  topics:
+    telemetry: valve.telemetry      # 入站：设备遥测数据
+    alerts: valve.alerts            # 出站：AlertRaised / AlertCleared 事件
+    dead-letter: valve.telemetry.dlt # 重试仍失败的毒消息转存到这里，避免丢失
+
+# ---------------------------------------------------------------------
+# Actuator：本地可用 curl 查看健康状态与业务指标
+#   http://localhost:8080/actuator/health
+#   http://localhost:8080/actuator/metrics/smartvalve.telemetry.outcome
+# ---------------------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      # 展示各部分（mongo / kafka / diskSpace…）的明细，便于排查
+      show-details: always
+
+logging:
+  level:
+    # 只把本项目包调到 INFO，框架日志保持默认级别，避免刷屏
+    com.linde: INFO

@@ -1,0 +1,45 @@
+# =====================================================================
+# 本地开发基础设施：Kafka + MongoDB
+# 用法：
+#   docker compose up -d      启动
+#   docker compose down       停止（保留数据卷）
+#   docker compose down -v    停止并清空数据
+# =====================================================================
+services:
+  # MongoDB：业务数据（读数、设备阈值、告警状态）与幂等唯一索引所在处
+  mongo:
+    image: mongo:6.0
+    container_name: smartvalve-mongo
+    ports:
+      - "27017:27017"          # 宿主机可直接用 mongodb://localhost:27017 连接
+    volumes:
+      - mongo-data:/data/db    # 持久化数据，重启容器不丢
+
+  # Kafka：单节点 KRaft 模式（3.x 起无需 ZooKeeper，本地跑最省资源）
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: smartvalve-kafka
+    ports:
+      - "9092:9092"            # 供宿主机上的 Spring Boot 服务连接
+    environment:
+      KAFKA_NODE_ID: 1
+      # 同一个进程同时扮演 broker 和 controller（仅限单机演示）
+      KAFKA_PROCESS_ROLES: broker,controller
+      # 容器内监听的地址：9092 给客户端，9093 给 controller 内部通信
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      # 对外公布的地址：必须是宿主机能访问到的地址，否则客户端连不上
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      # 单节点 controller 选举配置
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # 单节点下副本因子只能是 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+volumes:
+  mongo-data:
+  kafka-data:
